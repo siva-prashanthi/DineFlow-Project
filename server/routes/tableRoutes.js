@@ -1,5 +1,6 @@
 const express = require('express');
 const crypto = require('crypto');
+const mongoose = require('mongoose');
 const QRCode = require('qrcode');
 const Table = require('../models/Table');
 const User = require('../models/User');
@@ -7,13 +8,18 @@ const { protect, authorize } = require('../middleware/authMiddleware');
 
 const router = express.Router();
 
-function buildMenuUrl(tableNumber, qrToken) {
+router.use(protect, authorize('admin'));
+
+function buildMenuUrl(tableNumber, qrToken, tableId = '') {
   const clientBase = (process.env.CLIENT_URL || 'http://localhost:5173').replace(/\/$/, '');
-  return `${clientBase}/menu?table=${tableNumber}&token=${qrToken}`;
+  const params = new URLSearchParams({ table: String(tableNumber) });
+  if (tableId) params.set('tableId', String(tableId));
+  if (qrToken) params.set('token', String(qrToken));
+  return `${clientBase}/menu?${params.toString()}`;
 }
 
-async function generateTableQR(tableNumber, qrToken) {
-  const menuUrl = buildMenuUrl(tableNumber, qrToken);
+async function generateTableQR(tableNumber, qrToken, tableId = '') {
+  const menuUrl = buildMenuUrl(tableNumber, qrToken, tableId);
   const qrCodeDataUrl = await QRCode.toDataURL(menuUrl, { width: 300, margin: 2 });
   return { menuUrl, qrCodeDataUrl };
 }
@@ -23,13 +29,80 @@ router.get('/', async (_req, res, next) => {
     const tables = await Table.find()
       .populate('assignedWaiterId', 'name email')
       .sort({ tableNumber: 1 });
+
+    // Ensure every stored table has a valid qrToken and QR code containing tableId + tableNumber
+    for (const table of tables) {
+      if (!table.qrToken || !table.qrCodeDataUrl) {
+        if (!table.qrToken) table.qrToken = crypto.randomBytes(6).toString('hex');
+        const { qrCodeDataUrl } = await generateTableQR(table.tableNumber, table.qrToken, table._id);
+        table.qrCodeDataUrl = qrCodeDataUrl;
+        if (!table.location) table.location = 'Indoor';
+        await table.save();
+      }
+    }
+
     res.json(tables);
   } catch (err) {
     next(err);
   }
 });
 
-// Validate scanned QR table number (and optional token)
+// Validate scanned QR payload against existing restaurant tables in MongoDB
+router.post('/verify-qr', async (req, res, next) => {
+  try {
+    const { tableId = '', tableNumber = '', token = '' } = req.body || {};
+    const cleanId = String(tableId || '').trim();
+    const cleanToken = String(token || '').trim();
+    const hasTableNum = tableNumber !== undefined && tableNumber !== null && String(tableNumber).trim() !== '';
+    const num = hasTableNum ? Number(tableNumber) : null;
+
+    if (hasTableNum && (!Number.isInteger(num) || num < 1)) {
+      return res.status(400).json({ message: 'Invalid table number in QR code.' });
+    }
+
+    if (cleanId && !mongoose.Types.ObjectId.isValid(cleanId)) {
+      return res.status(400).json({ message: 'Invalid restaurant table ID in QR code.' });
+    }
+
+    let table = null;
+    if (cleanId) {
+      table = await Table.findById(cleanId).populate('assignedWaiterId', 'name');
+    }
+    if (!table && num !== null) {
+      table = await Table.findOne({ tableNumber: num }).populate('assignedWaiterId', 'name');
+    }
+    if (!table && cleanToken) {
+      table = await Table.findOne({ qrToken: cleanToken }).populate('assignedWaiterId', 'name');
+    }
+
+    if (!table) {
+      const label = num !== null ? `Table #${num}` : 'This QR code';
+      return res.status(404).json({
+        message: `${label} was not found in our restaurant tables. Please scan a valid DineFlow table QR or select manually.`,
+      });
+    }
+
+    if (cleanId && String(table._id) !== cleanId) {
+      return res.status(400).json({ message: 'QR code table ID does not match the restaurant table.' });
+    }
+    if (num !== null && table.tableNumber !== num) {
+      return res.status(400).json({
+        message: `QR code mismatch: expected Table #${table.tableNumber} but scanned Table #${num}.`,
+      });
+    }
+    if (cleanToken && table.qrToken && cleanToken !== table.qrToken) {
+      return res.status(400).json({
+        message: 'QR code token is invalid or outdated. Please scan the current table QR code or select manually.',
+      });
+    }
+
+    res.json(table);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Validate scanned QR table number (and optional token / tableId)
 router.get('/by-number/:tableNumber', async (req, res, next) => {
   try {
     const num = Number(req.params.tableNumber);
@@ -39,6 +112,9 @@ router.get('/by-number/:tableNumber', async (req, res, next) => {
     const table = await Table.findOne({ tableNumber: num }).populate('assignedWaiterId', 'name');
     if (!table) {
       return res.status(404).json({ message: `Table ${num} was not found` });
+    }
+    if (req.query.tableId && String(table._id) !== String(req.query.tableId)) {
+      return res.status(400).json({ message: 'QR table ID mismatch for this table' });
     }
     if (req.query.token && table.qrToken && req.query.token !== table.qrToken) {
       return res.status(400).json({ message: 'QR token mismatch for this table' });
@@ -61,10 +137,12 @@ router.post('/', protect, authorize('admin'), async (req, res, next) => {
       return res.status(400).json({ message: 'Capacity must be at least 1' });
     }
 
+    const tableId = new mongoose.Types.ObjectId();
     const qrToken = crypto.randomBytes(6).toString('hex');
-    const { qrCodeDataUrl } = await generateTableQR(num, qrToken);
+    const { qrCodeDataUrl } = await generateTableQR(num, qrToken, tableId);
 
     const table = await Table.create({
+      _id: tableId,
       tableNumber: num,
       capacity: cap,
       location,
@@ -98,7 +176,7 @@ router.put('/:id', protect, authorize('admin'), async (req, res, next) => {
     if (tableNumber !== undefined) {
       table.tableNumber = Number(tableNumber);
       if (!table.qrToken) table.qrToken = crypto.randomBytes(6).toString('hex');
-      const { qrCodeDataUrl } = await generateTableQR(table.tableNumber, table.qrToken);
+      const { qrCodeDataUrl } = await generateTableQR(table.tableNumber, table.qrToken, table._id);
       table.qrCodeDataUrl = qrCodeDataUrl;
     }
     if (capacity !== undefined) table.capacity = Number(capacity);
@@ -153,7 +231,7 @@ router.post('/:id/regenerate-qr', protect, authorize('admin'), async (req, res, 
       return res.status(404).json({ message: 'Table not found' });
     }
     table.qrToken = crypto.randomBytes(6).toString('hex');
-    const { qrCodeDataUrl, menuUrl } = await generateTableQR(table.tableNumber, table.qrToken);
+    const { qrCodeDataUrl, menuUrl } = await generateTableQR(table.tableNumber, table.qrToken, table._id);
     table.qrCodeDataUrl = qrCodeDataUrl;
     await table.save();
     res.json({ table, menuUrl });

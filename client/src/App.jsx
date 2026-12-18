@@ -8,14 +8,14 @@ import { CartProvider } from './context/CartContext';
 import Navbar from './components/Navbar';
 import ProtectedRoute from './components/ProtectedRoute';
 
+import { AdminLoginPage } from './pages/AuthPages';
+import AdminDashboard from './pages/AdminDashboard';
 import HomePage from './pages/HomePage';
 import MenuPage from './pages/MenuPage';
 import ReservationsPage from './pages/ReservationsPage';
 import OrderTrackingPage from './pages/OrderTrackingPage';
-import { LoginPage, RegisterPage } from './pages/AuthPages';
 import WaiterDashboard from './pages/WaiterDashboard';
 import KitchenDashboard from './pages/KitchenDashboard';
-import AdminDashboard from './pages/AdminDashboard';
 
 export default function App() {
   return (
@@ -26,17 +26,54 @@ export default function App() {
             <Navbar />
             <main style={{ flex: 1 }}>
               <Routes>
-                <Route path="/" element={<HomePage />} />
-                <Route path="/menu" element={<MenuPage />} />
-                <Route path="/reservations" element={<ReservationsPage />} />
-                <Route path="/track" element={<OrderTrackingPage />} />
-                <Route path="/login" element={<LoginPage />} />
-                <Route path="/register" element={<RegisterPage />} />
+                <Route path="/" element={<AdminLoginPage />} />
+                <Route path="/login" element={<Navigate to="/" replace />} />
+                <Route path="/register" element={<Navigate to="/" replace />} />
 
+                <Route
+                  path="/admin"
+                  element={
+                    <ProtectedRoute roles={['admin']}>
+                      <AdminDashboard />
+                    </ProtectedRoute>
+                  }
+                />
+                <Route
+                  path="/home"
+                  element={
+                    <ProtectedRoute roles={['admin']}>
+                      <HomePage />
+                    </ProtectedRoute>
+                  }
+                />
+                <Route
+                  path="/menu"
+                  element={
+                    <ProtectedRoute roles={['admin']}>
+                      <MenuPage />
+                    </ProtectedRoute>
+                  }
+                />
+                <Route
+                  path="/reservations"
+                  element={
+                    <ProtectedRoute roles={['admin']}>
+                      <ReservationsPage />
+                    </ProtectedRoute>
+                  }
+                />
+                <Route
+                  path="/track"
+                  element={
+                    <ProtectedRoute roles={['admin']}>
+                      <OrderTrackingPage />
+                    </ProtectedRoute>
+                  }
+                />
                 <Route
                   path="/waiter"
                   element={
-                    <ProtectedRoute roles={['waiter', 'admin']}>
+                    <ProtectedRoute roles={['admin']}>
                       <WaiterDashboard />
                     </ProtectedRoute>
                   }
@@ -44,16 +81,8 @@ export default function App() {
                 <Route
                   path="/kitchen"
                   element={
-                    <ProtectedRoute roles={['kitchen', 'admin']}>
-                      <KitchenDashboard />
-                    </ProtectedRoute>
-                  }
-                />
-                <Route
-                  path="/admin"
-                  element={
                     <ProtectedRoute roles={['admin']}>
-                      <AdminDashboard />
+                      <KitchenDashboard />
                     </ProtectedRoute>
                   }
                 />
@@ -64,7 +93,7 @@ export default function App() {
             <footer className="footer no-print">
               <div className="container" style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.5rem', fontSize: '0.85rem' }}>
                 <strong>DineFlow · Smart Restaurant Management System</strong>
-                <span className="muted">QR Ordering · Live KOT · Table POS · Inventory & Analytics</span>
+                <span className="muted">Admin Operations · Orders · Menu · Tables · Inventory &amp; Analytics</span>
               </div>
             </footer>
           </div>

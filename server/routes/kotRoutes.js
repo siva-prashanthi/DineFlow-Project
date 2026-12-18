@@ -5,6 +5,8 @@ const { updateOrderAndKotStatus } = require('../utils/orderService');
 
 const router = express.Router();
 
+router.use(protect, authorize('admin'));
+
 router.get('/', protect, authorize('kitchen', 'waiter', 'admin'), async (req, res, next) => {
   try {
     const filter = {};

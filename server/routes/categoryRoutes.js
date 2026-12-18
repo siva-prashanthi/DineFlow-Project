@@ -4,6 +4,8 @@ const { protect, authorize } = require('../middleware/authMiddleware');
 
 const router = express.Router();
 
+router.use(protect, authorize('admin'));
+
 function toSlug(name) {
   return String(name || '')
     .toLowerCase()

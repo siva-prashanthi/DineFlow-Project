@@ -1,15 +1,18 @@
 const express = require('express');
 const crypto = require('crypto');
+const mongoose = require('mongoose');
 const Order = require('../models/Order');
 const KOT = require('../models/KOT');
 const MenuItem = require('../models/MenuItem');
 const Table = require('../models/Table');
 const Inventory = require('../models/Inventory');
-const { protect, optionalAuth, authorize } = require('../middleware/authMiddleware');
+const { protect, authorize } = require('../middleware/authMiddleware');
 const { calculateBillTotals } = require('../utils/pricing');
 const { updateOrderAndKotStatus } = require('../utils/orderService');
 
 const router = express.Router();
+
+router.use(protect, authorize('admin'));
 
 function genNumber(prefix) {
   return `${prefix}-${Date.now().toString().slice(-6)}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
@@ -96,6 +99,7 @@ router.get('/', protect, async (req, res, next) => {
       .populate('waiterId', 'name email')
       .populate('billId')
       .sort({ createdAt: -1 });
+    res.set('Cache-Control', 'no-store');
     res.json(orders);
   } catch (err) {
     next(err);
@@ -104,21 +108,26 @@ router.get('/', protect, async (req, res, next) => {
 
 router.get('/track/:orderNumber', async (req, res, next) => {
   try {
-    const orderNumber = String(req.params.orderNumber || '').trim().toUpperCase();
-    const order = await Order.findOne({ orderNumber })
+    const rawIdentifier = String(req.params.orderNumber || '').trim();
+    const query = mongoose.Types.ObjectId.isValid(rawIdentifier)
+      ? { $or: [{ _id: rawIdentifier }, { orderNumber: rawIdentifier.toUpperCase() }] }
+      : { orderNumber: rawIdentifier.toUpperCase() };
+
+    const order = await Order.findOne(query)
       .populate('tableId', 'tableNumber location status')
       .populate('billId');
     if (!order) {
-      return res.status(404).json({ message: `Order ${orderNumber} not found` });
+      return res.status(404).json({ message: `Order ${rawIdentifier.toUpperCase()} not found` });
     }
     const kot = await KOT.findOne({ orderId: order._id });
+    res.set('Cache-Control', 'no-store');
     res.json({ order, kot });
   } catch (err) {
     next(err);
   }
 });
 
-router.get('/:id', optionalAuth, async (req, res, next) => {
+router.get('/:id', async (req, res, next) => {
   try {
     const order = await Order.findById(req.params.id)
       .populate('tableId', 'tableNumber capacity location status')
@@ -145,7 +154,7 @@ router.get('/:id', optionalAuth, async (req, res, next) => {
   }
 });
 
-router.post('/', optionalAuth, async (req, res, next) => {
+router.post('/', async (req, res, next) => {
   try {
     const {
       tableId,

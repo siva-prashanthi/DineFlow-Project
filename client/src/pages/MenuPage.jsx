@@ -17,6 +17,7 @@ import api from '../services/api';
 import { useAuth, useCart } from '../context/contexts';
 import { money } from '../utils/format';
 import { getMenuImageUrl, handleMenuImageError } from '../utils/menuImages';
+import QrScannerModal from '../components/QrScannerModal';
 
 export default function MenuPage() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -42,6 +43,7 @@ export default function MenuPage() {
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
   const [detailItem, setDetailItem] = useState(null);
+  const [scannerOpen, setScannerOpen] = useState(false);
 
   const [tableValidation, setTableValidation] = useState({ status: 'idle', table: null, message: '' });
   const [customerName, setCustomerName] = useState(() => user?.name || '');
@@ -184,7 +186,13 @@ export default function MenuPage() {
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
-          <QrCode size={18} color="var(--primary)" />
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            onClick={() => setScannerOpen(true)}
+          >
+            <QrCode size={15} /> Scan QR Code
+          </button>
           <select
             className="select"
             style={{ width: 220 }}
@@ -521,6 +529,24 @@ export default function MenuPage() {
           </div>
         </div>
       )}
+      <QrScannerModal
+        open={scannerOpen}
+        tables={tables}
+        onClose={() => setScannerOpen(false)}
+        onTableConnected={({ table, tableNumber, token }) => {
+          setSelectedTableNumber(tableNumber);
+          const nextParams = { table: tableNumber };
+          if (token) nextParams.token = token;
+          setSearchParams(nextParams);
+          setTableValidation({
+            status: 'valid',
+            table,
+            message: `QR Verified: Table #${table.tableNumber} (${table.location}, Seats ${table.capacity})`,
+          });
+          setScannerOpen(false);
+          toast.success(`Connected to Table #${table.tableNumber} (${table.location})`);
+        }}
+      />
     </div>
   );
 }

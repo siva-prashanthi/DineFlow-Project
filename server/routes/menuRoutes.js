@@ -6,6 +6,8 @@ const { protect, authorize } = require('../middleware/authMiddleware');
 
 const router = express.Router();
 
+router.use(protect, authorize('admin'));
+
 function parseBoolean(value, fallback = true) {
   if (value === undefined || value === null || value === '') return fallback;
   if (typeof value === 'boolean') return value;
@@ -86,8 +88,12 @@ router.post(
         stockTracking,
       } = req.body;
 
-      if (!name || !name.trim() || !category || price === undefined) {
+      if (!name || !name.trim() || !category || !String(category).trim() || price === undefined || price === '') {
         return res.status(400).json({ message: 'Name, category, and price are required' });
+      }
+      const numericPrice = Number(price);
+      if (Number.isNaN(numericPrice) || numericPrice < 0) {
+        return res.status(400).json({ message: 'Price must be a valid non-negative number' });
       }
 
       const categoryDoc = await Category.findOne({ name: category.trim() });
@@ -98,7 +104,7 @@ router.post(
         description: String(description).trim(),
         category: category.trim(),
         categoryId: categoryDoc ? categoryDoc._id : null,
-        price: Number(price),
+        price: numericPrice,
         isAvailable: parseBoolean(isAvailable, true),
         isVeg: parseBoolean(isVeg, true),
         prepTimeMinutes: Number(prepTimeMinutes) || 15,
@@ -134,7 +140,13 @@ router.put(
         const cat = await Category.findOne({ name: updates.category });
         updates.categoryId = cat ? cat._id : null;
       }
-      if (req.body.price !== undefined) updates.price = Number(req.body.price);
+      if (req.body.price !== undefined) {
+        const numericPrice = Number(req.body.price);
+        if (req.body.price === '' || Number.isNaN(numericPrice) || numericPrice < 0) {
+          return res.status(400).json({ message: 'Price must be a valid non-negative number' });
+        }
+        updates.price = numericPrice;
+      }
       if (req.body.isAvailable !== undefined) updates.isAvailable = parseBoolean(req.body.isAvailable, true);
       if (req.body.isVeg !== undefined) updates.isVeg = parseBoolean(req.body.isVeg, true);
       if (req.body.prepTimeMinutes !== undefined) updates.prepTimeMinutes = Number(req.body.prepTimeMinutes);

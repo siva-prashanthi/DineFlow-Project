@@ -1,6 +1,5 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const http = require('node:http');
 const path = require('node:path');
 const { io: ioClient } = require('socket.io-client');
 require('dotenv').config({ path: path.join(__dirname, '..', '.env') });
@@ -13,7 +12,6 @@ const KOT = require('../models/KOT');
 const Bill = require('../models/Bill');
 const Payment = require('../models/Payment');
 const Reservation = require('../models/Reservation');
-const User = require('../models/User');
 
 let baseUrl = '';
 const demoPassword = process.env.SEED_DEMO_PASSWORD || 'DineFlow@123';
@@ -30,7 +28,7 @@ async function req(endpoint, options = {}) {
   return { status: res.status, data };
 }
 
-test('DineFlow End-to-End API & Socket.IO Workflow', async (t) => {
+test('DineFlow Admin-Only End-to-End API & Socket.IO Workflow', async (t) => {
   await connectDB();
   await new Promise((resolve) => {
     server.listen(0, '127.0.0.1', () => {
@@ -43,13 +41,9 @@ test('DineFlow End-to-End API & Socket.IO Workflow', async (t) => {
   const createdIds = {
     orderId: null,
     reservationId: null,
-    customerEmail: `testcust_${Date.now()}@dineflow.local`,
   };
 
   let adminToken = '';
-  let waiterToken = '';
-  let kitchenToken = '';
-  let customerToken = '';
 
   t.after(async () => {
     if (createdIds.orderId) {
@@ -61,7 +55,6 @@ test('DineFlow End-to-End API & Socket.IO Workflow', async (t) => {
     if (createdIds.reservationId) {
       await Reservation.deleteMany({ _id: createdIds.reservationId });
     }
-    await User.deleteMany({ email: createdIds.customerEmail });
     await new Promise((resolve) => server.close(resolve));
     await mongoose.disconnect();
   });
@@ -72,78 +65,104 @@ test('DineFlow End-to-End API & Socket.IO Workflow', async (t) => {
     assert.equal(r.data.status, 'ok');
   });
 
-  await t.test('Customer registration and role logins work', async () => {
+  await t.test('Customer registration is disabled and only Admin login succeeds', async () => {
     const reg = await req('/api/auth/register', {
       method: 'POST',
       body: JSON.stringify({
-        name: 'Test Diner',
-        email: createdIds.customerEmail,
-        phone: '9998887776',
+        name: 'Blocked Customer',
+        email: `blocked_${Date.now()}@dineflow.local`,
         password: demoPassword,
       }),
     });
-    assert.equal(reg.status, 201);
-    assert.equal(reg.data.user.role, 'customer');
-    customerToken = reg.data.token;
+    assert.equal(reg.status, 403);
 
-    const [a, w, k] = await Promise.all([
+    const [nonAdminCustomer, nonAdminWaiter, nonAdminKitchen, wrongPass] = await Promise.all([
       req('/api/auth/login', {
         method: 'POST',
-        body: JSON.stringify({ email: 'admin@dineflow.local', password: demoPassword }),
+        body: JSON.stringify({ username: 'customer@dineflow.local', password: demoPassword }),
       }),
       req('/api/auth/login', {
         method: 'POST',
-        body: JSON.stringify({ email: 'waiter@dineflow.local', password: demoPassword }),
+        body: JSON.stringify({ username: 'waiter@dineflow.local', password: demoPassword }),
       }),
       req('/api/auth/login', {
         method: 'POST',
-        body: JSON.stringify({ email: 'kitchen@dineflow.local', password: demoPassword }),
+        body: JSON.stringify({ username: 'kitchen@dineflow.local', password: demoPassword }),
+      }),
+      req('/api/auth/login', {
+        method: 'POST',
+        body: JSON.stringify({ username: 'admin@dineflow.local', password: 'WrongPassword!' }),
       }),
     ]);
 
-    assert.equal(a.status, 200);
-    assert.equal(w.status, 200);
-    assert.equal(k.status, 200);
-    adminToken = a.data.token;
-    waiterToken = w.data.token;
-    kitchenToken = k.data.token;
-  });
+    assert.equal(nonAdminCustomer.status, 403);
+    assert.equal(nonAdminWaiter.status, 403);
+    assert.equal(nonAdminKitchen.status, 403);
+    assert.equal(wrongPass.status, 401);
 
-  await t.test('Role-based authorization blocks unauthorized access', async () => {
-    const r1 = await req('/api/admin/overview', {
-      headers: { Authorization: `Bearer ${customerToken}` },
+    const adminLogin = await req('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ username: 'admin@dineflow.local', password: demoPassword }),
     });
-    assert.equal(r1.status, 403);
+    assert.equal(adminLogin.status, 200);
+    assert.equal(adminLogin.data.user.role, 'admin');
+    adminToken = adminLogin.data.token;
 
-    const r2 = await req('/api/admin/overview', {
+    const meRes = await req('/api/auth/me', {
       headers: { Authorization: `Bearer ${adminToken}` },
     });
-    assert.equal(r2.status, 200);
-    assert.ok(typeof r2.data.totalOrders === 'number');
+    assert.equal(meRes.status, 200);
+    assert.equal(meRes.data.user.role, 'admin');
   });
 
-  await t.test('QR table validation and guest menu retrieval work', async () => {
-    const tablesRes = await req('/api/tables');
+  await t.test('All admin operational endpoints block unauthenticated access', async () => {
+    const endpoints = [
+      '/api/admin/overview',
+      '/api/admin/users',
+      '/api/orders',
+      '/api/menu',
+      '/api/categories',
+      '/api/tables',
+      '/api/reservations',
+      '/api/inventory',
+      '/api/bills',
+    ];
+    for (const ep of endpoints) {
+      const r = await req(ep);
+      assert.equal(r.status, 401, `Expected 401 for unauthenticated GET ${ep}`);
+    }
+
+    const overview = await req('/api/admin/overview', {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(overview.status, 200);
+    assert.ok(typeof overview.data.totalOrders === 'number');
+  });
+
+  await t.test('Admin table QR validation and menu retrieval work', async () => {
+    const headers = { Authorization: `Bearer ${adminToken}` };
+    const tablesRes = await req('/api/tables', { headers });
     assert.equal(tablesRes.status, 200);
     assert.ok(tablesRes.data.length >= 1);
     const tbl = tablesRes.data[0];
 
-    const qrRes = await req(`/api/tables/by-number/${tbl.tableNumber}?token=${tbl.qrToken}`);
+    const qrRes = await req(`/api/tables/by-number/${tbl.tableNumber}?token=${tbl.qrToken}`, { headers });
     assert.equal(qrRes.status, 200);
     assert.equal(qrRes.data.tableNumber, tbl.tableNumber);
 
-    const menuRes = await req('/api/menu?available=true');
+    const menuRes = await req('/api/menu?available=true', { headers });
     assert.equal(menuRes.status, 200);
     assert.ok(menuRes.data.length >= 1);
   });
 
-  await t.test('Reservation booking, lookup, and cancellation work', async () => {
+  await t.test('Admin reservation booking, lookup, and cancellation work', async () => {
+    const headers = { Authorization: `Bearer ${adminToken}` };
     const futureDate = new Date(Date.now() + 3 * 86400000).toISOString().slice(0, 10);
     const createRes = await req('/api/reservations', {
       method: 'POST',
-      headers: { Authorization: `Bearer ${customerToken}` },
+      headers,
       body: JSON.stringify({
-        customerName: 'Test Diner',
+        customerName: 'Admin Test Guest',
         phone: '9998887776',
         date: futureDate,
         timeSlot: '20:30',
@@ -153,21 +172,25 @@ test('DineFlow End-to-End API & Socket.IO Workflow', async (t) => {
     assert.equal(createRes.status, 201);
     createdIds.reservationId = createRes.data._id;
 
-    const lookup = await req(`/api/reservations/lookup/${createRes.data.reservationCode}`);
+    const lookup = await req(`/api/reservations/lookup/${createRes.data.reservationCode}`, { headers });
     assert.equal(lookup.status, 200);
     assert.equal(lookup.data.status, 'booked');
 
     const cancel = await req(`/api/reservations/${createRes.data._id}/status`, {
       method: 'PATCH',
-      headers: { Authorization: `Bearer ${customerToken}` },
+      headers,
       body: JSON.stringify({ status: 'cancelled' }),
     });
     assert.equal(cancel.status, 200);
     assert.equal(cancel.data.status, 'cancelled');
   });
 
-  await t.test('Full Order -> KOT -> Socket.IO -> Kitchen -> Waiter -> Bill -> Test Payment workflow', async () => {
-    const [tablesRes, menuRes] = await Promise.all([req('/api/tables'), req('/api/menu?available=true')]);
+  await t.test('Full Order -> KOT -> Socket.IO -> Status -> Bill -> Test Payment workflow (Admin)', async () => {
+    const headers = { Authorization: `Bearer ${adminToken}` };
+    const [tablesRes, menuRes] = await Promise.all([
+      req('/api/tables', { headers }),
+      req('/api/menu?available=true', { headers }),
+    ]);
     const table = tablesRes.data[0];
     const dish = menuRes.data[0];
 
@@ -181,10 +204,10 @@ test('DineFlow End-to-End API & Socket.IO Workflow', async (t) => {
     const idemKey = `test-idem-${Date.now()}`;
     const orderRes = await req('/api/orders', {
       method: 'POST',
-      headers: { Authorization: `Bearer ${customerToken}` },
+      headers,
       body: JSON.stringify({
         tableNumber: table.tableNumber,
-        customerName: 'Test Diner',
+        customerName: 'Admin Test Diner',
         specialInstructions: 'Less oil please',
         idempotencyKey: idemKey,
         items: [{ menuItemId: dish._id, qty: 2, note: 'Extra hot' }],
@@ -194,10 +217,9 @@ test('DineFlow End-to-End API & Socket.IO Workflow', async (t) => {
     const { order, kot } = orderRes.data;
     createdIds.orderId = order._id;
 
-    // Duplicate check
     const dupRes = await req('/api/orders', {
       method: 'POST',
-      headers: { Authorization: `Bearer ${customerToken}` },
+      headers,
       body: JSON.stringify({
         tableNumber: table.tableNumber,
         items: [{ menuItemId: dish._id, qty: 2 }],
@@ -210,50 +232,29 @@ test('DineFlow End-to-End API & Socket.IO Workflow', async (t) => {
     const emittedKot = await kotPromise;
     assert.equal(emittedKot.kotNumber, kot.kotNumber);
 
-    // Kitchen cannot mark Completed (role enforcement)
-    const forbidden = await req(`/api/kots/${kot._id}/status`, {
-      method: 'PATCH',
-      headers: { Authorization: `Bearer ${kitchenToken}` },
-      body: JSON.stringify({ status: 'Completed' }),
-    });
-    assert.equal(forbidden.status, 403);
-
-    // Kitchen progresses Accepted -> Preparing -> Ready
-    for (const nextStatus of ['Accepted', 'Preparing', 'Ready']) {
-      const kUpd = await req(`/api/kots/${kot._id}/status`, {
+    for (const nextStatus of ['Accepted', 'Preparing', 'Ready', 'Served']) {
+      const upd = await req(`/api/orders/${order._id}/status`, {
         method: 'PATCH',
-        headers: { Authorization: `Bearer ${kitchenToken}` },
+        headers,
         body: JSON.stringify({ status: nextStatus }),
       });
-      assert.equal(kUpd.status, 200);
-      assert.equal(kUpd.data.order.status, nextStatus);
+      assert.equal(upd.status, 200);
+      assert.equal(upd.data.order.status, nextStatus);
     }
 
-    // Waiter marks Served
-    const served = await req(`/api/orders/${order._id}/status`, {
-      method: 'PATCH',
-      headers: { Authorization: `Bearer ${waiterToken}` },
-      body: JSON.stringify({ status: 'Served' }),
-    });
-    assert.equal(served.status, 200);
-    assert.equal(served.data.order.status, 'Served');
-
-    // Waiter generates bill with ₹20 discount
     const billRes = await req('/api/bills', {
       method: 'POST',
-      headers: { Authorization: `Bearer ${waiterToken}` },
+      headers,
       body: JSON.stringify({ orderId: order._id, discountAmount: 20 }),
     });
     assert.equal(billRes.status, 201);
     const bill = billRes.data;
-    const expectedSub = dish.price * 2;
-    assert.equal(bill.subtotal, expectedSub);
+    assert.equal(bill.subtotal, dish.price * 2);
     assert.equal(bill.discountAmount, 20);
 
-    // Pay in Test UPI mode
     const payRes = await req(`/api/bills/${bill._id}/pay`, {
       method: 'POST',
-      headers: { Authorization: `Bearer ${waiterToken}` },
+      headers,
       body: JSON.stringify({ paymentMethod: 'UPI', completeOrder: true }),
     });
     assert.equal(payRes.status, 200);
@@ -265,15 +266,14 @@ test('DineFlow End-to-End API & Socket.IO Workflow', async (t) => {
   });
 
   await t.test('Inventory prevents negative stock adjustment', async () => {
-    const invList = await req('/api/inventory', {
-      headers: { Authorization: `Bearer ${adminToken}` },
-    });
+    const headers = { Authorization: `Bearer ${adminToken}` };
+    const invList = await req('/api/inventory', { headers });
     assert.equal(invList.status, 200);
     const item = invList.data[0];
 
     const badAdj = await req(`/api/inventory/${item._id}/adjust`, {
       method: 'PATCH',
-      headers: { Authorization: `Bearer ${adminToken}` },
+      headers,
       body: JSON.stringify({ delta: -(item.quantity + 100), reason: 'Invalid over-deduct' }),
     });
     assert.equal(badAdj.status, 400);

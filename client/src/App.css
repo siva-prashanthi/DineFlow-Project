@@ -555,6 +555,42 @@
   box-shadow: 0 24px 48px rgba(0, 0, 0, 0.22);
 }
 
+.qr-viewport {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  background: var(--espresso);
+  border-radius: 14px;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--border);
+}
+
+.qr-reticle {
+  position: absolute;
+  width: 62%;
+  max-width: 210px;
+  aspect-ratio: 1;
+  border: 2.5px solid rgba(255, 213, 179, 0.92);
+  border-radius: 14px;
+  box-shadow: 0 0 0 9999px rgba(27, 20, 17, 0.34);
+  pointer-events: none;
+}
+
+@keyframes spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.spin {
+  animation: spin 0.9s linear infinite;
+}
+
 /* Alert banners */
 .alert {
   padding: 0.85rem 1rem;

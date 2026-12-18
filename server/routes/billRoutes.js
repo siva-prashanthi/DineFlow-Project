@@ -4,11 +4,13 @@ const Bill = require('../models/Bill');
 const Order = require('../models/Order');
 const Payment = require('../models/Payment');
 const KOT = require('../models/KOT');
-const { protect, optionalAuth, authorize } = require('../middleware/authMiddleware');
+const { protect, authorize } = require('../middleware/authMiddleware');
 const { calculateBillTotals, roundMoney } = require('../utils/pricing');
 const { syncTableStatusIfIdle } = require('../utils/orderService');
 
 const router = express.Router();
+
+router.use(protect, authorize('admin'));
 
 function genId(prefix) {
   return `${prefix}-${Date.now().toString().slice(-6)}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
@@ -43,7 +45,7 @@ router.get('/payments/history', protect, authorize('admin', 'waiter'), async (_r
   }
 });
 
-router.get('/order/:orderId', optionalAuth, async (req, res, next) => {
+router.get('/order/:orderId', async (req, res, next) => {
   try {
     const bill = await Bill.findOne({ orderId: req.params.orderId }).populate(
       'generatedBy',
@@ -120,7 +122,7 @@ router.post('/', protect, authorize('waiter', 'admin'), async (req, res, next) =
   }
 });
 
-router.post('/:id/pay', optionalAuth, async (req, res, next) => {
+router.post('/:id/pay', async (req, res, next) => {
   try {
     const { paymentMethod = 'Cash', referenceNote = '', completeOrder = true } = req.body;
     if (!['Cash', 'Card', 'UPI'].includes(paymentMethod)) {

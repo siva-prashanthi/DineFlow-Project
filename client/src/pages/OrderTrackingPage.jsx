@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { toast } from 'react-toastify';
 import { CreditCard, Receipt, RefreshCw, Search, ShieldAlert } from 'lucide-react';
@@ -19,41 +19,82 @@ export default function OrderTrackingPage() {
   const [receiptBill, setReceiptBill] = useState(null);
   const [payMethod, setPayMethod] = useState('UPI');
   const [paying, setPaying] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
 
-  const fetchOrder = useCallback(async (orderNum) => {
-    if (!orderNum) return;
+  const inFlightOrderRef = useRef(false);
+  const activeOrderRef = useRef(null);
+
+  useEffect(() => {
+    activeOrderRef.current = tracked?.order || null;
+  }, [tracked]);
+
+  const fetchOrder = useCallback(async (orderIdentifier, { manual = false, silent = false } = {}) => {
+    const cleanId = String(orderIdentifier || '').trim();
+    if (!cleanId || inFlightOrderRef.current) return null;
+
+    inFlightOrderRef.current = true;
+    if (manual) setRefreshing(true);
+
     try {
-      const res = await api.get(`/orders/track/${encodeURIComponent(orderNum.trim())}`);
+      const res = await api.get(`/orders/track/${encodeURIComponent(cleanId)}`, {
+        params: { _t: Date.now() },
+      });
       setTracked(res.data);
+      return res.data;
     } catch (err) {
-      toast.error(err.response?.data?.message || 'Order not found');
+      if (!silent) {
+        toast.error(err.response?.data?.message || 'Unable to fetch latest order status');
+      }
+      return null;
+    } finally {
+      inFlightOrderRef.current = false;
+      if (manual) setRefreshing(false);
     }
   }, []);
 
   const fetchHistory = useCallback(async () => {
     if (!user) return;
     try {
-      const res = await api.get('/orders');
+      const res = await api.get('/orders', { params: { _t: Date.now() } });
       setHistory(res.data || []);
     } catch {
       // Ignore if guest
     }
   }, [user]);
 
+  const handleManualRefresh = async () => {
+    const targetIdentifier =
+      tracked?.order?.orderNumber || tracked?.order?._id || searchParams.get('order') || orderQuery;
+    if (!targetIdentifier) return;
+    await Promise.all([
+      fetchOrder(targetIdentifier, { manual: true }),
+      fetchHistory(),
+    ]);
+  };
+
   useEffect(() => {
     let active = true;
     const paramOrder = searchParams.get('order');
     if (paramOrder) {
+      Promise.resolve().then(() => {
+        if (active) setOrderQuery(paramOrder);
+      });
       api
-        .get(`/orders/track/${encodeURIComponent(paramOrder.trim())}`)
+        .get(`/orders/track/${encodeURIComponent(paramOrder.trim())}`, {
+          params: { _t: Date.now() },
+        })
         .then((res) => {
           if (active) setTracked(res.data);
         })
-        .catch(() => {});
+        .catch((err) => {
+          if (active) {
+            toast.error(err.response?.data?.message || 'Order not found');
+          }
+        });
     }
     if (user) {
       api
-        .get('/orders')
+        .get('/orders', { params: { _t: Date.now() } })
         .then((res) => {
           if (active) setHistory(res.data || []);
         })
@@ -64,29 +105,76 @@ export default function OrderTrackingPage() {
     };
   }, [searchParams, user]);
 
+  const trackedOrderNumber = tracked?.order?.orderNumber || '';
+  const trackedTableNumber = tracked?.order?.tableNumber || '';
+  const trackedStatus = tracked?.order?.status || '';
+
   useEffect(() => {
     socket.connect();
-    const handleUpdate = (updated) => {
-      if (tracked?.order && updated?.orderNumber === tracked.order.orderNumber) {
-        fetchOrder(tracked.order.orderNumber);
+    if (trackedOrderNumber) {
+      socket.emit('join:order', trackedOrderNumber);
+    }
+    if (trackedTableNumber) {
+      socket.emit('join:table', trackedTableNumber);
+    }
+
+    const handleOrderUpdated = (updated) => {
+      const current = activeOrderRef.current;
+      const matchesCurrent =
+        current &&
+        (updated?.orderNumber === current.orderNumber || String(updated?._id) === String(current._id));
+
+      if (matchesCurrent) {
+        fetchOrder(current.orderNumber, { silent: true });
       }
       fetchHistory();
     };
-    socket.on('order:updated', handleUpdate);
-    socket.on('bill:generated', () => {
-      if (tracked?.order) fetchOrder(tracked.order.orderNumber);
+
+    const handleBillEvent = (payload) => {
+      const current = activeOrderRef.current;
+      const billOrderId = payload?.bill?.orderId || payload?.orderId;
+      const billOrderNumber = payload?.bill?.orderNumber || payload?.orderNumber;
+      const matchesCurrent =
+        current &&
+        (!billOrderId || String(billOrderId) === String(current._id) || billOrderNumber === current.orderNumber);
+
+      if (matchesCurrent) {
+        fetchOrder(current.orderNumber, { silent: true });
+      }
       fetchHistory();
-    });
-    socket.on('bill:paid', () => {
-      if (tracked?.order) fetchOrder(tracked.order.orderNumber);
-      fetchHistory();
-    });
-    return () => {
-      socket.off('order:updated', handleUpdate);
-      socket.off('bill:generated');
-      socket.off('bill:paid');
     };
-  }, [tracked, fetchOrder, fetchHistory]);
+
+    socket.on('order:updated', handleOrderUpdated);
+    socket.on('kot:updated', handleOrderUpdated);
+    socket.on('bill:generated', handleBillEvent);
+    socket.on('bill:paid', handleBillEvent);
+    return () => {
+      socket.off('order:updated', handleOrderUpdated);
+      socket.off('kot:updated', handleOrderUpdated);
+      socket.off('bill:generated', handleBillEvent);
+      socket.off('bill:paid', handleBillEvent);
+    };
+  }, [trackedOrderNumber, trackedTableNumber, fetchOrder, fetchHistory]);
+
+  // Automatic polling every 6 seconds while an active order is open
+  useEffect(() => {
+    const targetOrder = trackedOrderNumber || searchParams.get('order') || '';
+    const isTerminal = trackedStatus === 'Completed' || trackedStatus === 'Cancelled';
+    if (!targetOrder && !user) return undefined;
+    if (targetOrder && isTerminal && !user) return undefined;
+
+    const intervalId = setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
+      if (targetOrder && !isTerminal) {
+        fetchOrder(targetOrder, { silent: true });
+      }
+      if (user) {
+        fetchHistory();
+      }
+    }, 6000);
+
+    return () => clearInterval(intervalId);
+  }, [trackedOrderNumber, trackedStatus, searchParams, user, fetchOrder, fetchHistory]);
 
   const handleSearch = (e) => {
     e.preventDefault();
@@ -157,9 +245,11 @@ export default function OrderTrackingPage() {
               <button
                 type="button"
                 className="btn btn-secondary btn-sm"
-                onClick={() => fetchOrder(activeOrder.orderNumber)}
+                onClick={handleManualRefresh}
+                disabled={refreshing}
               >
-                <RefreshCw size={14} /> Refresh
+                <RefreshCw size={14} className={refreshing ? 'spin' : ''} />{' '}
+                {refreshing ? 'Refreshing...' : 'Refresh'}
               </button>
             </div>
           </div>

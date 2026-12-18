@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
 import { toast } from 'react-toastify';
 import {
   AlertTriangle,
@@ -6,22 +7,44 @@ import {
   Boxes,
   CalendarDays,
   ClipboardList,
+  FolderKanban,
   IndianRupee,
+  LogOut,
   PackagePlus,
+  Plus,
   QrCode,
+  Radar,
   Receipt,
   RefreshCw,
   Trash2,
   Users,
   UtensilsCrossed,
+  X,
 } from 'lucide-react';
 import api from '../services/api';
+import socket from '../services/socket';
+import { useAuth } from '../context/contexts';
 import ReceiptModal from '../components/ReceiptModal';
 import { money } from '../utils/format';
 import { getMenuImageUrl, handleMenuImageError } from '../utils/menuImages';
 import ConfirmDialog from '../components/ConfirmDialog';
+import FoodItemForm from '../components/FoodItemForm';
+
+const DEFAULT_MENU_FORM = {
+  name: '',
+  category: 'Main Course',
+  price: '',
+  description: '',
+  isAvailable: true,
+  isVeg: true,
+  prepTimeMinutes: 15,
+  spiceLevel: 'Mild',
+  imageUrl: '',
+};
 
 export default function AdminDashboard() {
+  const { user, logout } = useAuth();
+  const navigate = useNavigate();
   const [tab, setTab] = useState('overview');
   const [overview, setOverview] = useState(null);
   const [startDate, setStartDate] = useState('');
@@ -36,20 +59,17 @@ export default function AdminDashboard() {
   const [payments, setPayments] = useState([]);
   const [inventory, setInventory] = useState([]);
   const [users, setUsers] = useState([]);
+  const [userRoleFilter, setUserRoleFilter] = useState('all');
+  const [trackingQuery, setTrackingQuery] = useState('');
+  const [selectedTrackedOrder, setSelectedTrackedOrder] = useState(null);
 
   // Forms & modals
-  const [menuForm, setMenuForm] = useState({
-    name: '',
-    category: 'Main Course',
-    price: '',
-    description: '',
-    isVeg: true,
-    prepTimeMinutes: 15,
-    spiceLevel: 'Mild',
-    imageUrl: '',
-  });
+  const [menuForm, setMenuForm] = useState(DEFAULT_MENU_FORM);
   const [menuFile, setMenuFile] = useState(null);
   const [editingMenuId, setEditingMenuId] = useState(null);
+  const [menuSaving, setMenuSaving] = useState(false);
+  const [menuValidationError, setMenuValidationError] = useState('');
+  const [foodModalOpen, setFoodModalOpen] = useState(false);
 
   const [catForm, setCatForm] = useState({ name: '', description: '', displayOrder: 0 });
   const [tableForm, setTableForm] = useState({ tableNumber: '', capacity: 4, location: 'Indoor', assignedWaiterId: '' });
@@ -131,34 +151,136 @@ export default function AdminDashboard() {
         if (active) toast.error(err.response?.data?.message || 'Failed to load admin data');
       });
 
+    const onSocketChange = () => {
+      if (active) loadAll();
+    };
+    socket.connect();
+    socket.emit('join:role', 'admin');
+    socket.on('order:new', onSocketChange);
+    socket.on('order:updated', onSocketChange);
+    socket.on('bill:generated', onSocketChange);
+    socket.on('bill:paid', onSocketChange);
+
     return () => {
       active = false;
+      socket.off('order:new', onSocketChange);
+      socket.off('order:updated', onSocketChange);
+      socket.off('bill:generated', onSocketChange);
+      socket.off('bill:paid', onSocketChange);
     };
-  }, [startDate, endDate]);
+  }, [startDate, endDate, loadAll]);
+
+  const updateAdminOrderStatus = async (orderId, status) => {
+    try {
+      await api.patch(`/orders/${orderId}/status`, { status });
+      toast.success(`Order status updated to ${status}`);
+      loadAll();
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Failed to update order status');
+    }
+  };
 
   const waiters = users.filter((u) => u.role === 'waiter');
+
+  const resetMenuEditor = () => {
+    setEditingMenuId(null);
+    setMenuForm({
+      ...DEFAULT_MENU_FORM,
+      category: categories[0]?.name || 'Main Course',
+    });
+    setMenuFile(null);
+    setMenuValidationError('');
+  };
+
+  const openAddFoodModal = () => {
+    resetMenuEditor();
+    setFoodModalOpen(true);
+  };
 
   // Menu CRUD
   const saveMenu = async (e) => {
     e.preventDefault();
+    setMenuValidationError('');
+
+    const trimmedName = String(menuForm.name || '').trim();
+    const trimmedCategory = String(menuForm.category || '').trim();
+    const trimmedDescription = String(menuForm.description || '').trim();
+    const parsedPrice = Number(menuForm.price);
+    const parsedPrep = Number(menuForm.prepTimeMinutes);
+
+    if (!trimmedName) {
+      setMenuValidationError('Food item name is required.');
+      return;
+    }
+    if (!trimmedCategory) {
+      setMenuValidationError('Food category is required.');
+      return;
+    }
+    if (menuForm.price === '' || menuForm.price === null || Number.isNaN(parsedPrice) || parsedPrice < 0) {
+      setMenuValidationError('Please enter a valid price (₹0 or higher).');
+      return;
+    }
+    if (!trimmedDescription) {
+      setMenuValidationError('Food description is required.');
+      return;
+    }
+    if (Number.isNaN(parsedPrep) || parsedPrep < 1) {
+      setMenuValidationError('Prep time must be at least 1 minute.');
+      return;
+    }
+    if (menuFile) {
+      const allowed = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
+      if (!allowed.includes(menuFile.type)) {
+        setMenuValidationError('Please upload a JPG, PNG, WEBP, or GIF image.');
+        return;
+      }
+      if (menuFile.size > 5 * 1024 * 1024) {
+        setMenuValidationError('Uploaded image must be 5MB or smaller.');
+        return;
+      }
+    }
+
+    setMenuSaving(true);
     try {
       const fd = new FormData();
-      Object.entries(menuForm).forEach(([k, v]) => fd.append(k, String(v)));
+      fd.append('name', trimmedName);
+      fd.append('category', trimmedCategory);
+      fd.append('price', String(parsedPrice));
+      fd.append('description', trimmedDescription);
+      fd.append('isAvailable', String(Boolean(menuForm.isAvailable)));
+      fd.append('isVeg', String(Boolean(menuForm.isVeg)));
+      fd.append('prepTimeMinutes', String(parsedPrep));
+      fd.append('spiceLevel', menuForm.spiceLevel || 'Mild');
+      fd.append('imageUrl', String(menuForm.imageUrl || '').trim());
       if (menuFile) fd.append('image', menuFile);
 
       if (editingMenuId) {
         await api.put(`/menu/${editingMenuId}`, fd);
-        toast.success('Menu item updated');
+        toast.success('Food item updated');
       } else {
         await api.post('/menu', fd);
-        toast.success('Menu item created');
+        toast.success('New food item added to menu');
       }
-      setEditingMenuId(null);
-      setMenuForm({ name: '', category: 'Main Course', price: '', description: '', isVeg: true, prepTimeMinutes: 15, spiceLevel: 'Mild', imageUrl: '' });
-      setMenuFile(null);
+      resetMenuEditor();
+      setFoodModalOpen(false);
       loadAll();
     } catch (err) {
-      toast.error(err.response?.data?.message || 'Failed to save dish');
+      const msg = err.response?.data?.message || 'Failed to save dish';
+      setMenuValidationError(msg);
+      toast.error(msg);
+    } finally {
+      setMenuSaving(false);
+    }
+  };
+
+  const toggleMenuAvailability = async (item) => {
+    try {
+      const nextState = !item.isAvailable;
+      await api.patch(`/menu/${item._id}/availability`, { isAvailable: nextState });
+      toast.success(`${item.name} marked ${nextState ? 'Available' : 'Unavailable'}`);
+      loadAll();
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Failed to update availability');
     }
   };
 
@@ -249,27 +371,57 @@ export default function AdminDashboard() {
   };
 
   const maxDailySales = Math.max(1, ...(overview?.dailySales || []).map((d) => d.sales));
+  const TRACKING_STEPS = ['Pending', 'Accepted', 'Preparing', 'Ready', 'Served', 'Completed'];
+
+  const handleAdminLogout = async () => {
+    await logout();
+    navigate('/', { replace: true });
+  };
+
+  const filteredUsers = users.filter((u) => (userRoleFilter === 'all' ? true : u.role === userRoleFilter));
+  const trackedOrdersList = orders.filter((o) => {
+    const q = trackingQuery.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      String(o.orderNumber || '').toLowerCase().includes(q) ||
+      String(o.customerName || '').toLowerCase().includes(q) ||
+      String(o.tableNumber || '').includes(q)
+    );
+  });
+  const activeTracked = selectedTrackedOrder
+    ? orders.find((o) => o._id === selectedTrackedOrder._id) || selectedTrackedOrder
+    : trackedOrdersList[0] || null;
 
   return (
     <div className="dash-shell">
       <aside className="dash-sidebar">
         <div style={{ padding: '0.5rem 0.6rem 1rem', borderBottom: '1px solid rgba(255,255,255,0.12)' }}>
           <strong style={{ display: 'block' }}>Admin Suite</strong>
-          <small style={{ color: 'rgba(255,255,255,0.68)' }}>Restaurant Control</small>
+          <small style={{ color: 'rgba(255,255,255,0.68)' }}>{user?.name || 'Administrator'}</small>
         </div>
         {[
-          ['overview', 'Overview & Reports', BarChart3],
-          ['menu', 'Menu & Categories', UtensilsCrossed],
-          ['tables', 'Tables & QR Codes', QrCode],
+          ['overview', 'Dashboard', BarChart3],
+          ['menu', 'Menu Management', UtensilsCrossed],
+          ['categories', 'Food Categories', FolderKanban],
           ['reservations', 'Reservations', CalendarDays],
+          ['tables', 'Table Management', QrCode],
           ['orders', 'Orders & Billing', Receipt],
-          ['inventory', 'Inventory Stock', Boxes],
-          ['users', 'Staff & Customers', Users],
+          ['tracking', 'Order Tracking', Radar],
+          ['users', 'Customer Details', Users],
+          ['inventory', 'Inventory Management', Boxes],
         ].map(([key, label, Icon]) => (
           <button key={key} type="button" className={`dash-nav-btn ${tab === key ? 'active' : ''}`} onClick={() => setTab(key)}>
             <Icon size={16} /> {label}
           </button>
         ))}
+        <button
+          type="button"
+          className="dash-nav-btn"
+          style={{ marginTop: 'auto', color: '#fecaca' }}
+          onClick={handleAdminLogout}
+        >
+          <LogOut size={16} /> Logout
+        </button>
       </aside>
 
       <section className="dash-content">
@@ -278,9 +430,14 @@ export default function AdminDashboard() {
             <h1 className="page-title">Restaurant Administration</h1>
             <p className="muted">Full operational visibility, CRUD controls, QR management, and sales analytics.</p>
           </div>
-          <button type="button" className="btn btn-secondary" onClick={loadAll}>
-            <RefreshCw size={15} /> Refresh Data
-          </button>
+          <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap' }}>
+            <button type="button" className="btn btn-primary" onClick={openAddFoodModal}>
+              <Plus size={15} /> Add Food Item
+            </button>
+            <button type="button" className="btn btn-secondary" onClick={loadAll}>
+              <RefreshCw size={15} /> Refresh Data
+            </button>
+          </div>
         </div>
 
         {tab === 'overview' && overview && (
@@ -358,38 +515,19 @@ export default function AdminDashboard() {
         {tab === 'menu' && (
           <section className="grid-2">
             <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
-              <form className="card form-stack" onSubmit={saveMenu}>
-                <h3>{editingMenuId ? 'Edit Dish' : 'Add Menu Dish'}</h3>
-                <div className="field"><label>Dish Name</label><input className="input" required value={menuForm.name} onChange={(e) => setMenuForm({ ...menuForm, name: e.target.value })} /></div>
-                <div className="grid-2">
-                  <div className="field">
-                    <label>Category</label>
-                    <select className="select" value={menuForm.category} onChange={(e) => setMenuForm({ ...menuForm, category: e.target.value })}>
-                      {categories.map((c) => <option key={c._id} value={c.name}>{c.name}</option>)}
-                    </select>
-                  </div>
-                  <div className="field"><label>Price (₹)</label><input className="input" type="number" min={0} step="0.01" required value={menuForm.price} onChange={(e) => setMenuForm({ ...menuForm, price: e.target.value })} /></div>
-                </div>
-                <div className="grid-2">
-                  <div className="field"><label>Prep Time (mins)</label><input className="input" type="number" min={1} value={menuForm.prepTimeMinutes} onChange={(e) => setMenuForm({ ...menuForm, prepTimeMinutes: e.target.value })} /></div>
-                  <div className="field">
-                    <label>Spice Level</label>
-                    <select className="select" value={menuForm.spiceLevel} onChange={(e) => setMenuForm({ ...menuForm, spiceLevel: e.target.value })}>
-                      <option>None</option><option>Mild</option><option>Medium</option><option>Hot</option>
-                    </select>
-                  </div>
-                </div>
-                <div className="field"><label>Description</label><textarea className="textarea" rows={2} value={menuForm.description} onChange={(e) => setMenuForm({ ...menuForm, description: e.target.value })} /></div>
-                <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem', fontWeight: 600 }}>
-                  <input type="checkbox" checked={menuForm.isVeg} onChange={(e) => setMenuForm({ ...menuForm, isVeg: e.target.checked })} /> Vegetarian Dish
-                </label>
-                <div className="field"><label>Upload Food Image (optional)</label><input className="input" type="file" accept="image/*" onChange={(e) => setMenuFile(e.target.files?.[0] || null)} /></div>
-                <div className="field"><label>Or Image URL</label><input className="input" value={menuForm.imageUrl} onChange={(e) => setMenuForm({ ...menuForm, imageUrl: e.target.value })} placeholder="/uploads/..." /></div>
-                <div style={{ display: 'flex', gap: '0.5rem' }}>
-                  <button type="submit" className="btn btn-primary">{editingMenuId ? 'Update Dish' : 'Create Dish'}</button>
-                  {editingMenuId && <button type="button" className="btn btn-secondary" onClick={() => setEditingMenuId(null)}>Cancel Edit</button>}
-                </div>
-              </form>
+              <FoodItemForm
+                title={editingMenuId ? 'Edit Food Item' : 'Add Menu Dish'}
+                form={menuForm}
+                setForm={setMenuForm}
+                file={menuFile}
+                setFile={setMenuFile}
+                categories={categories}
+                editingId={editingMenuId}
+                saving={menuSaving}
+                validationError={menuValidationError}
+                onSubmit={saveMenu}
+                onCancel={editingMenuId ? resetMenuEditor : null}
+              />
 
               <form className="card form-stack" onSubmit={saveCategory}>
                 <h3>Add Category</h3>
@@ -415,10 +553,15 @@ export default function AdminDashboard() {
             </div>
 
             <div className="card">
-              <h3 style={{ marginBottom: '0.85rem' }}>Menu Catalog ({menu.length})</h3>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap', marginBottom: '0.85rem' }}>
+                <h3>Menu Catalog ({menu.length})</h3>
+                <button type="button" className="btn btn-primary btn-sm" onClick={openAddFoodModal}>
+                  <Plus size={14} /> Add Food Item
+                </button>
+              </div>
               <div style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
                 {menu.map((item) => (
-                  <div key={item._id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.6rem', borderBottom: '1px solid var(--border)', paddingBottom: '0.6rem' }}>
+                  <div key={item._id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.6rem', flexWrap: 'wrap', borderBottom: '1px solid var(--border)', paddingBottom: '0.6rem' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
                       <img
                         src={getMenuImageUrl(item)}
@@ -427,21 +570,36 @@ export default function AdminDashboard() {
                         onError={(e) => handleMenuImageError(e, item)}
                       />
                       <div>
-                        <strong>{item.name}</strong>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
+                          <strong>{item.name}</strong>
+                          <span className={`badge ${item.isAvailable !== false ? 'badge-available' : 'badge-danger'}`}>
+                            {item.isAvailable !== false ? 'Available' : 'Unavailable'}
+                          </span>
+                        </div>
                         <div className="muted" style={{ fontSize: '0.8rem' }}>{item.category} · {money(item.price)}</div>
                       </div>
                     </div>
-                    <div style={{ display: 'flex', gap: '0.4rem' }}>
+                    <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => toggleMenuAvailability(item)}
+                      >
+                        {item.isAvailable !== false ? 'Mark Unavailable' : 'Mark Available'}
+                      </button>
                       <button
                         type="button"
                         className="btn btn-secondary btn-sm"
                         onClick={() => {
                           setEditingMenuId(item._id);
+                          setMenuFile(null);
+                          setMenuValidationError('');
                           setMenuForm({
                             name: item.name,
                             category: item.category,
                             price: item.price,
                             description: item.description || '',
+                            isAvailable: item.isAvailable !== false,
                             isVeg: Boolean(item.isVeg),
                             prepTimeMinutes: item.prepTimeMinutes || 15,
                             spiceLevel: item.spiceLevel || 'Mild',
@@ -458,6 +616,157 @@ export default function AdminDashboard() {
                   </div>
                 ))}
               </div>
+            </div>
+          </section>
+        )}
+
+        {tab === 'categories' && (
+          <section className="split-wide">
+            <form className="card form-stack" onSubmit={saveCategory}>
+              <h3>Add Food Category</h3>
+              <div className="field">
+                <label>Category Name *</label>
+                <input
+                  className="input"
+                  required
+                  placeholder="e.g. Beverages"
+                  value={catForm.name}
+                  onChange={(e) => setCatForm({ ...catForm, name: e.target.value })}
+                />
+              </div>
+              <div className="field">
+                <label>Description</label>
+                <input
+                  className="input"
+                  placeholder="Short description"
+                  value={catForm.description}
+                  onChange={(e) => setCatForm({ ...catForm, description: e.target.value })}
+                />
+              </div>
+              <div className="field">
+                <label>Display Order</label>
+                <input
+                  className="input"
+                  type="number"
+                  value={catForm.displayOrder}
+                  onChange={(e) => setCatForm({ ...catForm, displayOrder: Number(e.target.value) })}
+                />
+              </div>
+              <button type="submit" className="btn btn-primary">Add Category</button>
+            </form>
+
+            <div className="card">
+              <h3 style={{ marginBottom: '0.85rem' }}>Food Categories ({categories.length})</h3>
+              <div className="table-wrap">
+                <table className="data-table">
+                  <thead>
+                    <tr><th>Name</th><th>Slug</th><th>Description</th><th>Order</th><th>Action</th></tr>
+                  </thead>
+                  <tbody>
+                    {categories.map((c) => (
+                      <tr key={c._id}>
+                        <td><strong>{c.name}</strong></td>
+                        <td>{c.slug}</td>
+                        <td>{c.description || '—'}</td>
+                        <td>{c.displayOrder ?? 0}</td>
+                        <td>
+                          <button
+                            type="button"
+                            className="btn btn-danger btn-sm"
+                            onClick={() => setConfirmDelete({ url: `/categories/${c._id}`, successMsg: 'Category deleted', label: c.name })}
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                    {categories.length === 0 && (
+                      <tr><td colSpan={5} className="muted">No categories yet.</td></tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+        )}
+
+        {tab === 'tracking' && (
+          <section style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+            <div className="card" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
+              <input
+                className="input"
+                style={{ maxWidth: 320 }}
+                placeholder="Filter by Order #, Guest Name, or Table #"
+                value={trackingQuery}
+                onChange={(e) => setTrackingQuery(e.target.value)}
+              />
+              <Link to={activeTracked ? `/track?order=${encodeURIComponent(activeTracked.orderNumber)}` : '/track'} className="btn btn-secondary btn-sm">
+                <Radar size={14} /> Open Full Live Tracker Page
+              </Link>
+            </div>
+
+            {activeTracked && (
+              <div className="card">
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
+                  <div>
+                    <h3>{activeTracked.orderNumber} · Table #{activeTracked.tableNumber}</h3>
+                    <p className="muted">Guest: {activeTracked.customerName} · {new Date(activeTracked.createdAt).toLocaleString()}</p>
+                  </div>
+                  <span className={`badge badge-${activeTracked.status.toLowerCase()}`}>{activeTracked.status}</span>
+                </div>
+                {activeTracked.status === 'Cancelled' ? (
+                  <div className="alert alert-danger" style={{ marginTop: '0.9rem' }}>This order has been cancelled.</div>
+                ) : (
+                  <div className="order-steps">
+                    {TRACKING_STEPS.map((step, idx) => {
+                      const curIdx = TRACKING_STEPS.indexOf(activeTracked.status);
+                      return (
+                        <div key={step} className={`step-node ${idx < curIdx ? 'done' : idx === curIdx ? 'current' : ''}`}>
+                          {step}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+                <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
+                  <span className="muted">Advance status:</span>
+                  <select
+                    className="select"
+                    style={{ width: 'auto', padding: '0.35rem 0.6rem' }}
+                    value={activeTracked.status}
+                    onChange={(e) => updateAdminOrderStatus(activeTracked._id, e.target.value)}
+                  >
+                    {['Pending', 'Accepted', 'Preparing', 'Ready', 'Served', 'Completed', 'Cancelled'].map((s) => (
+                      <option key={s} value={s}>{s}</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            )}
+
+            <div className="card table-wrap">
+              <h3 style={{ marginBottom: '0.85rem' }}>All Orders Tracking Queue ({trackedOrdersList.length})</h3>
+              <table className="data-table">
+                <thead>
+                  <tr><th>Order #</th><th>Table</th><th>Guest</th><th>Items</th><th>Status</th><th>Inspect</th></tr>
+                </thead>
+                <tbody>
+                  {trackedOrdersList.map((o) => (
+                    <tr key={o._id}>
+                      <td><strong>{o.orderNumber}</strong></td>
+                      <td>Table #{o.tableNumber}</td>
+                      <td>{o.customerName}</td>
+                      <td>{o.items.map((i) => `${i.name} ×${i.qty}`).join(', ')}</td>
+                      <td><span className={`badge badge-${o.status.toLowerCase()}`}>{o.status}</span></td>
+                      <td>
+                        <button type="button" className="btn btn-secondary btn-sm" onClick={() => setSelectedTrackedOrder(o)}>
+                          Track Progress
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           </section>
         )}
@@ -562,7 +871,7 @@ export default function AdminDashboard() {
               <h3 style={{ marginBottom: '0.85rem' }}>Orders & Bills ({orders.length})</h3>
               <table className="data-table">
                 <thead>
-                  <tr><th>Order #</th><th>Table</th><th>Guest</th><th>Total</th><th>Status</th><th>Bill</th></tr>
+                  <tr><th>Order #</th><th>Table</th><th>Guest</th><th>Total</th><th>Status</th><th>Update Status</th><th>Bill</th></tr>
                 </thead>
                 <tbody>
                   {orders.map((o) => {
@@ -574,6 +883,34 @@ export default function AdminDashboard() {
                         <td>{o.customerName}</td>
                         <td>{money(o.totalAmount)}</td>
                         <td><span className={`badge badge-${o.status.toLowerCase()}`}>{o.status}</span></td>
+                        <td>
+                          <div style={{ display: 'flex', gap: '0.35rem', alignItems: 'center', flexWrap: 'wrap' }}>
+                            {o.status === 'Pending' && (
+                              <button
+                                type="button"
+                                className="btn btn-primary btn-sm"
+                                onClick={() => updateAdminOrderStatus(o._id, 'Accepted')}
+                              >
+                                Accept
+                              </button>
+                            )}
+                            <select
+                              className="select"
+                              aria-label={`Update status for ${o.orderNumber}`}
+                              style={{ padding: '0.3rem 0.5rem', width: 'auto' }}
+                              value={o.status}
+                              onChange={(e) => updateAdminOrderStatus(o._id, e.target.value)}
+                            >
+                              <option value="Pending">Pending</option>
+                              <option value="Accepted">Accepted</option>
+                              <option value="Preparing">Preparing</option>
+                              <option value="Ready">Ready</option>
+                              <option value="Served">Served</option>
+                              <option value="Completed">Completed</option>
+                              <option value="Cancelled">Cancelled</option>
+                            </select>
+                          </div>
+                        </td>
                         <td>
                           {matchedBill ? (
                             <button type="button" className="btn btn-secondary btn-sm" onClick={() => setReceiptBill(matchedBill)}>
@@ -685,17 +1022,38 @@ export default function AdminDashboard() {
             </form>
 
             <div className="card">
-              <h3 style={{ marginBottom: '0.85rem' }}>Staff & Customers ({users.length})</h3>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap', marginBottom: '0.85rem' }}>
+                <h3>Customer Details &amp; Staff ({filteredUsers.length})</h3>
+                <div className="pill-tabs">
+                  {[
+                    ['all', 'All'],
+                    ['customer', 'Customers'],
+                    ['waiter', 'Waiters'],
+                    ['kitchen', 'Kitchen'],
+                    ['admin', 'Admins'],
+                  ].map(([roleKey, label]) => (
+                    <button
+                      key={roleKey}
+                      type="button"
+                      className={`pill-tab ${userRoleFilter === roleKey ? 'active' : ''}`}
+                      onClick={() => setUserRoleFilter(roleKey)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
               <div className="table-wrap">
               <table className="data-table">
                 <thead>
-                  <tr><th>Name</th><th>Email</th><th>Role</th><th>Status</th><th>Action</th></tr>
+                  <tr><th>Name</th><th>Email</th><th>Phone</th><th>Role</th><th>Status</th><th>Action</th></tr>
                 </thead>
                 <tbody>
-                  {users.map((u) => (
+                  {filteredUsers.map((u) => (
                     <tr key={u._id}>
                       <td><strong>{u.name}</strong></td>
                       <td>{u.email}</td>
+                      <td>{u.phone || '—'}</td>
                       <td><span className="badge badge-info">{u.role}</span></td>
                       <td><span className={`badge ${u.isActive ? 'badge-available' : 'badge-danger'}`}>{u.isActive ? 'Active' : 'Disabled'}</span></td>
                       <td>
@@ -783,6 +1141,43 @@ export default function AdminDashboard() {
               <button type="submit" className="btn btn-primary">Apply Adjustment</button>
             </div>
           </form>
+        </div>
+      )}
+
+      {foodModalOpen && (
+        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Add New Food Item">
+          <div className="modal-card">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.85rem' }}>
+              <h3>{editingMenuId ? 'Edit Food Item' : 'Add New Food Item'}</h3>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                aria-label="Close food item modal"
+                onClick={() => {
+                  setFoodModalOpen(false);
+                  resetMenuEditor();
+                }}
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <FoodItemForm
+              className="form-stack"
+              form={menuForm}
+              setForm={setMenuForm}
+              file={menuFile}
+              setFile={setMenuFile}
+              categories={categories}
+              editingId={editingMenuId}
+              saving={menuSaving}
+              validationError={menuValidationError}
+              onSubmit={saveMenu}
+              onCancel={() => {
+                setFoodModalOpen(false);
+                resetMenuEditor();
+              }}
+            />
+          </div>
         </div>
       )}
 

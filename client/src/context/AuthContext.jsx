@@ -2,15 +2,21 @@ import { useCallback, useEffect, useState } from 'react';
 import api from '../services/api';
 import { AuthContext } from './contexts';
 
+function getStoredAdminUser() {
+  try {
+    const saved = localStorage.getItem('dineflow_user');
+    const parsed = saved ? JSON.parse(saved) : null;
+    if (parsed && parsed.role === 'admin') return parsed;
+  } catch {
+    // Ignore malformed stored user
+  }
+  localStorage.removeItem('dineflow_token');
+  localStorage.removeItem('dineflow_user');
+  return null;
+}
+
 export function AuthProvider({ children }) {
-  const [user, setUser] = useState(() => {
-    try {
-      const saved = localStorage.getItem('dineflow_user');
-      return saved ? JSON.parse(saved) : null;
-    } catch {
-      return null;
-    }
-  });
+  const [user, setUser] = useState(getStoredAdminUser);
   const [loading, setLoading] = useState(Boolean(localStorage.getItem('dineflow_token')));
 
   const clearSession = useCallback(() => {
@@ -27,6 +33,10 @@ export function AuthProvider({ children }) {
     }
     try {
       const res = await api.get('/auth/me');
+      if (res.data.user?.role !== 'admin') {
+        clearSession();
+        return;
+      }
       setUser(res.data.user);
       localStorage.setItem('dineflow_user', JSON.stringify(res.data.user));
     } catch {
@@ -44,6 +54,10 @@ export function AuthProvider({ children }) {
         .get('/auth/me')
         .then((res) => {
           if (!active) return;
+          if (res.data.user?.role !== 'admin') {
+            clearSession();
+            return;
+          }
           setUser(res.data.user);
           localStorage.setItem('dineflow_user', JSON.stringify(res.data.user));
         })
@@ -63,16 +77,11 @@ export function AuthProvider({ children }) {
     };
   }, [clearSession]);
 
-  const login = async (email, password) => {
-    const res = await api.post('/auth/login', { email, password });
-    localStorage.setItem('dineflow_token', res.data.token);
-    localStorage.setItem('dineflow_user', JSON.stringify(res.data.user));
-    setUser(res.data.user);
-    return res.data.user;
-  };
-
-  const register = async (payload) => {
-    const res = await api.post('/auth/register', payload);
+  const login = async (username, password) => {
+    const res = await api.post('/auth/login', { username, password });
+    if (res.data.user?.role !== 'admin') {
+      throw new Error('Access denied. Administrator account required.');
+    }
     localStorage.setItem('dineflow_token', res.data.token);
     localStorage.setItem('dineflow_user', JSON.stringify(res.data.user));
     setUser(res.data.user);
@@ -89,7 +98,7 @@ export function AuthProvider({ children }) {
   };
 
   return (
-    <AuthContext.Provider value={{ user, loading, login, register, logout, refreshProfile }}>
+    <AuthContext.Provider value={{ user, loading, login, logout, refreshProfile }}>
       {children}
     </AuthContext.Provider>
   );

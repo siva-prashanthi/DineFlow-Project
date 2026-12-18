@@ -4,6 +4,8 @@ const { protect, authorize } = require('../middleware/authMiddleware');
 
 const router = express.Router();
 
+router.use(protect, authorize('admin'));
+
 router.get('/', protect, authorize('admin', 'kitchen'), async (_req, res, next) => {
   try {
     const items = await Inventory.find().sort({ itemName: 1 });

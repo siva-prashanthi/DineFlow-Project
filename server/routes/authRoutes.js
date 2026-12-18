@@ -1,8 +1,7 @@
 const express = require('express');
-const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const User = require('../models/User');
-const { protect } = require('../middleware/authMiddleware');
+const { protect, authorize } = require('../middleware/authMiddleware');
 
 const router = express.Router();
 
@@ -14,61 +13,38 @@ function signToken(user) {
   );
 }
 
-// Customer Registration
-router.post('/register', async (req, res, next) => {
-  try {
-    const { name, email, password, phone = '' } = req.body;
-    if (!name || !name.trim()) {
-      return res.status(400).json({ message: 'Full name is required' });
-    }
-    if (!email || !/^\S+@\S+\.\S+$/.test(email)) {
-      return res.status(400).json({ message: 'A valid email address is required' });
-    }
-    if (!password || password.length < 6) {
-      return res.status(400).json({ message: 'Password must be at least 6 characters long' });
-    }
-
-    const normalizedEmail = email.toLowerCase().trim();
-    const existing = await User.findOne({ email: normalizedEmail });
-    if (existing) {
-      return res.status(409).json({ message: 'An account with this email already exists' });
-    }
-
-    const passwordHash = await bcrypt.hash(password, 10);
-    const user = await User.create({
-      name: name.trim(),
-      email: normalizedEmail,
-      phone: String(phone).trim(),
-      passwordHash,
-      role: 'customer',
-    });
-
-    const token = signToken(user);
-    res.status(201).json({ token, user });
-  } catch (err) {
-    next(err);
-  }
+// Public customer registration is disabled in Admin-only mode
+router.post('/register', (_req, res) => {
+  res.status(403).json({
+    message: 'Customer registration is disabled. Administrator login only.',
+  });
 });
 
-// Login (All roles)
+// Admin-only Login (accepts Admin Username/name or email + password)
 router.post('/login', async (req, res, next) => {
   try {
-    const { email, password } = req.body;
-    if (!email || !password) {
-      return res.status(400).json({ message: 'Email and password are required' });
+    const { username, email, password } = req.body;
+    const identifier = String(username || email || '').trim();
+
+    if (!identifier || !password) {
+      return res.status(400).json({ message: 'Admin username and password are required' });
     }
 
-    const user = await User.findOne({ email: email.toLowerCase().trim() }).populate(
-      'assignedTables',
-      'tableNumber capacity location status'
-    );
+    const user = await User.findOne({
+      $or: [{ email: identifier.toLowerCase() }, { name: identifier }],
+    }).populate('assignedTables', 'tableNumber capacity location status');
+
     if (!user || !user.isActive) {
-      return res.status(401).json({ message: 'Invalid credentials or inactive account' });
+      return res.status(401).json({ message: 'Invalid admin credentials or inactive account' });
+    }
+
+    if (user.role !== 'admin') {
+      return res.status(403).json({ message: 'Access denied. Administrator account required.' });
     }
 
     const isMatch = await user.comparePassword(password);
     if (!isMatch) {
-      return res.status(401).json({ message: 'Invalid email or password' });
+      return res.status(401).json({ message: 'Invalid admin username or password' });
     }
 
     const token = signToken(user);
@@ -83,8 +59,8 @@ router.post('/logout', (_req, res) => {
   res.json({ message: 'Logged out successfully' });
 });
 
-// Current authenticated user
-router.get('/me', protect, async (req, res, next) => {
+// Current authenticated admin user
+router.get('/me', protect, authorize('admin'), async (req, res, next) => {
   try {
     const user = await User.findById(req.user._id)
       .select('-passwordHash')

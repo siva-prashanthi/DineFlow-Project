@@ -7,37 +7,29 @@ import {
   LayoutDashboard,
   LogOut,
   Menu as MenuIcon,
-  ShoppingBag,
+  Radar,
   UtensilsCrossed,
   X,
 } from 'lucide-react';
-import { useAuth, useCart } from '../context/contexts';
+import { useAuth } from '../context/contexts';
 
 export default function Navbar() {
   const { user, logout } = useAuth();
-  const { itemCount } = useCart();
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
+
+  const isAdmin = user?.role === 'admin';
 
   const handleLogout = async () => {
     await logout();
     setOpen(false);
-    navigate('/');
+    navigate('/', { replace: true });
   };
-
-  const roleRoute =
-    user?.role === 'admin'
-      ? { to: '/admin', label: 'Admin Suite', Icon: LayoutDashboard }
-      : user?.role === 'waiter'
-      ? { to: '/waiter', label: 'Waiter POS', Icon: ClipboardList }
-      : user?.role === 'kitchen'
-      ? { to: '/kitchen', label: 'Kitchen KOT', Icon: ChefHat }
-      : null;
 
   return (
     <header className="navbar no-print">
       <div className="container navbar-inner">
-        <Link to="/" className="brand" onClick={() => setOpen(false)}>
+        <Link to={isAdmin ? '/admin' : '/'} className="brand" onClick={() => setOpen(false)}>
           <span className="brand-mark">DF</span>
           <span>
             <span className="brand-title">DineFlow</span>
@@ -45,55 +37,57 @@ export default function Navbar() {
           </span>
         </Link>
 
-        <nav className={`nav-links ${open ? 'open' : ''}`}>
-          <NavLink to="/" end className="nav-link" onClick={() => setOpen(false)}>
-            Home
-          </NavLink>
-          <NavLink to="/menu" className="nav-link" onClick={() => setOpen(false)}>
-            <UtensilsCrossed size={15} /> Menu & QR Order
-          </NavLink>
-          <NavLink to="/reservations" className="nav-link" onClick={() => setOpen(false)}>
-            <CalendarDays size={15} /> Reservations
-          </NavLink>
-          <NavLink to="/track" className="nav-link" onClick={() => setOpen(false)}>
-            <ShoppingBag size={15} /> Track & History
-          </NavLink>
-          {roleRoute && (
-            <NavLink to={roleRoute.to} className="nav-link" onClick={() => setOpen(false)}>
-              <roleRoute.Icon size={15} /> {roleRoute.label}
+        {isAdmin && (
+          <nav className={`nav-links ${open ? 'open' : ''}`}>
+            <NavLink to="/admin" className="nav-link" onClick={() => setOpen(false)}>
+              <LayoutDashboard size={15} /> Admin Dashboard
             </NavLink>
-          )}
-        </nav>
+            <NavLink to="/menu" className="nav-link" onClick={() => setOpen(false)}>
+              <UtensilsCrossed size={15} /> Digital Menu
+            </NavLink>
+            <NavLink to="/reservations" className="nav-link" onClick={() => setOpen(false)}>
+              <CalendarDays size={15} /> Reservations
+            </NavLink>
+            <NavLink to="/waiter" className="nav-link" onClick={() => setOpen(false)}>
+              <ClipboardList size={15} /> Waiter POS
+            </NavLink>
+            <NavLink to="/kitchen" className="nav-link" onClick={() => setOpen(false)}>
+              <ChefHat size={15} /> Kitchen KOT
+            </NavLink>
+            <NavLink to="/track" className="nav-link" onClick={() => setOpen(false)}>
+              <Radar size={15} /> Order Tracking
+            </NavLink>
+          </nav>
+        )}
 
         <div className="nav-actions">
-          <Link to="/menu" className="btn btn-secondary btn-sm" title="Cart items">
-            <ShoppingBag size={15} />
-            <span>{itemCount}</span>
-          </Link>
-
-          {user ? (
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
-              <span className="badge badge-info user-pill-desktop" title={user.email}>
-                {user.name.split(' ')[0]} · {user.role}
-              </span>
-              <button type="button" className="btn btn-secondary btn-sm" onClick={handleLogout} title="Logout">
-                <LogOut size={14} /> <span className="logout-label">Logout</span>
+          {isAdmin ? (
+            <>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+                <span className="badge badge-info user-pill-desktop" title={user.email}>
+                  {user.name.split(' ')[0]} · Admin
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={handleLogout}
+                  title="Logout"
+                >
+                  <LogOut size={14} /> <span className="logout-label">Logout</span>
+                </button>
+              </div>
+              <button
+                type="button"
+                className="mobile-toggle"
+                aria-label="Toggle navigation"
+                onClick={() => setOpen((v) => !v)}
+              >
+                {open ? <X size={20} /> : <MenuIcon size={20} />}
               </button>
-            </div>
+            </>
           ) : (
-            <Link to="/login" className="btn btn-primary btn-sm">
-              Sign In
-            </Link>
+            <span className="badge badge-info">Admin Portal</span>
           )}
-
-          <button
-            type="button"
-            className="mobile-toggle"
-            aria-label="Toggle navigation"
-            onClick={() => setOpen((v) => !v)}
-          >
-            {open ? <X size={20} /> : <MenuIcon size={20} />}
-          </button>
         </div>
       </div>
     </header>

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
+import { toast } from 'react-toastify';
 import {
   CalendarDays,
   Clock,
@@ -12,10 +13,15 @@ import {
 import api from '../services/api';
 import { money } from '../utils/format';
 import { getMenuImageUrl, handleMenuImageError } from '../utils/menuImages';
+import QrScannerModal from '../components/QrScannerModal';
+import { useCart } from '../context/contexts';
 
 export default function HomePage() {
   const [featured, setFeatured] = useState([]);
   const [tables, setTables] = useState([]);
+  const [scannerOpen, setScannerOpen] = useState(false);
+  const navigate = useNavigate();
+  const { setSelectedTableNumber } = useCart();
 
   useEffect(() => {
     Promise.all([api.get('/menu?available=true'), api.get('/tables')])
@@ -44,6 +50,9 @@ export default function HomePage() {
             <Link to="/menu" className="btn btn-primary">
               <UtensilsCrossed size={16} /> Explore Digital Menu
             </Link>
+            <button type="button" className="btn btn-secondary" onClick={() => setScannerOpen(true)}>
+              <QrCode size={16} /> Scan QR Code
+            </button>
             <Link to="/reservations" className="btn btn-secondary">
               <CalendarDays size={16} /> Reserve a Table
             </Link>
@@ -138,6 +147,18 @@ export default function HomePage() {
           </div>
         )}
       </section>
+
+      <QrScannerModal
+        open={scannerOpen}
+        tables={tables}
+        onClose={() => setScannerOpen(false)}
+        onTableConnected={({ table, tableNumber, token }) => {
+          setSelectedTableNumber(tableNumber);
+          setScannerOpen(false);
+          toast.success(`Connected to Table #${table.tableNumber} (${table.location})`);
+          navigate(`/menu?table=${encodeURIComponent(tableNumber)}${token ? `&token=${encodeURIComponent(token)}` : ''}`);
+        }}
+      />
     </div>
   );
 }

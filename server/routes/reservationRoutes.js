@@ -2,10 +2,12 @@ const express = require('express');
 const crypto = require('crypto');
 const Reservation = require('../models/Reservation');
 const Table = require('../models/Table');
-const { protect, optionalAuth } = require('../middleware/authMiddleware');
+const { protect, authorize } = require('../middleware/authMiddleware');
 const { syncTableStatusIfIdle } = require('../utils/orderService');
 
 const router = express.Router();
+
+router.use(protect, authorize('admin'));
 
 function generateReservationCode() {
   return 'RES-' + crypto.randomBytes(3).toString('hex').toUpperCase();
@@ -48,7 +50,7 @@ router.get('/lookup/:code', async (req, res, next) => {
   }
 });
 
-router.post('/', optionalAuth, async (req, res, next) => {
+router.post('/', async (req, res, next) => {
   try {
     const {
       customerName,
@@ -146,7 +148,7 @@ router.post('/', optionalAuth, async (req, res, next) => {
   }
 });
 
-router.patch('/:id/status', optionalAuth, async (req, res, next) => {
+router.patch('/:id/status', async (req, res, next) => {
   try {
     const { status, phone, reservationCode } = req.body;
     const valid = ['booked', 'seated', 'cancelled', 'completed'];

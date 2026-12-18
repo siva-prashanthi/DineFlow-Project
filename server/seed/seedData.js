@@ -163,12 +163,14 @@ async function runSeed() {
   const seededTables = [];
   for (const spec of tableSpecs) {
     let tbl = await Table.findOne({ tableNumber: spec.tableNumber });
+    const tableId = tbl?._id || new mongoose.Types.ObjectId();
     const qrToken = tbl?.qrToken || crypto.randomBytes(6).toString('hex');
-    const menuUrl = `${clientBase}/menu?table=${spec.tableNumber}&token=${qrToken}`;
+    const menuUrl = `${clientBase}/menu?table=${spec.tableNumber}&tableId=${tableId}&token=${qrToken}`;
     const qrCodeDataUrl = await QRCode.toDataURL(menuUrl, { width: 300, margin: 2 });
 
     if (!tbl) {
       tbl = await Table.create({
+        _id: tableId,
         ...spec,
         status: 'available',
         assignedWaiterId: spec.tableNumber <= 4 ? userMap.waiter._id : null,
